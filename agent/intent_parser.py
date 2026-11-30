@@ -1,10 +1,31 @@
 
 import json
 import re
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+from langchain_openai import ChatOpenAI
 from langchain_ollama import ChatOllama
 
-# Connect to the Ollama model running on your Windows computer
-llm = ChatOllama(
+# Load credentials from the project root .env file
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
+
+# Primary model: DeepSeek through OrcaRouter
+API_KEY = os.getenv("ORCAROUTER_API_KEY")
+
+deepseek_llm = None
+
+if API_KEY:
+    deepseek_llm = ChatOpenAI(
+        model="deepseek/deepseek-v4.1-flash-free",
+        api_key=API_KEY,
+        base_url="https://api.orcarouter.ai/v1",
+        temperature=0
+    )
+
+# Fallback model: Ollama running on the Windows host
+ollama_llm = ChatOllama(
     model="llama3.2:3b",
     base_url="http://192.168.119.1:11434",
     temperature=0,
@@ -152,12 +173,33 @@ def parse_intent(user_intent):
             "clarification_question": question
         }
 
-    response = llm.invoke([
-        ("system", SYSTEM_PROMPT),
-        ("human", user_intent)
-    ])
+    # Try the primary DeepSeek model first
+    if deepseek_llm is not None:
+        try:
+            print("[AI] Using DeepSeek V4.1 Flash...")
+            response = deepseek_llm.invoke([
+                ("system", SYSTEM_PROMPT),
+                ("human", user_intent)
+            ])
+            return json.loads(response.content)
 
-    return json.loads(response.content)
+        except Exception as error:
+            print("[AI] DeepSeek failed:", error)
+            print("[AI] Switching to local Ollama fallback...")
+
+    # Fallback to the local Ollama model
+    try:
+        print("[AI] Using Ollama llama3.2:3b...")
+        response = ollama_llm.invoke([
+            ("system", SYSTEM_PROMPT),
+            ("human", user_intent)
+        ])
+        return json.loads(response.content)
+
+    except Exception as error:
+        raise RuntimeError(
+            "Both DeepSeek and Ollama failed to generate a valid policy."
+        ) from error
 
 def main():
     print("=== Intent-Based Networking: AI Intent Parser ===")

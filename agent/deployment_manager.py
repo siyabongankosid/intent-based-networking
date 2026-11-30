@@ -1,3 +1,6 @@
+import json
+
+
 # Deployment Manager
 # Converts validated policies into safe firewall commands.
 # DRY-RUN ONLY: No commands are executed.
@@ -14,48 +17,156 @@ ALLOWED_ACTIONS = {
     "allow": "ACCEPT"
 }
 
+REQUIRED_RULE_FIELDS = {
+    "source",
+    "destination",
+    "action"
+}
 
-def generate_commands(policy):
 
-    commands = []
+def validate_policy(policy):
+    """
+    Independently validates a policy before command generation.
 
+    Raises ValueError if the policy is unsafe or malformed.
+    """
+
+    # 1. Check policy structure
     if not isinstance(policy, dict):
         raise ValueError("Policy must be a dictionary.")
 
+    # 2. Check clarification status
+    needs_clarification = policy.get("needs_clarification", False)
+
+    if not isinstance(needs_clarification, bool):
+        raise ValueError(
+            "The needs_clarification field must be a boolean."
+        )
+
+    if needs_clarification:
+        raise ValueError(
+            "Policy requires clarification and cannot be deployed."
+        )
+
+    # 3. Check rules
     rules = policy.get("rules")
 
     if not isinstance(rules, list) or not rules:
-        raise ValueError("Policy must contain at least one rule.")
+        raise ValueError(
+            "Policy must contain at least one rule."
+        )
+
+    # Store validated rules before generating commands.
+    validated_rules = []
+
+    # Track actions to detect contradictions.
+    seen_actions = {}
 
     for index, rule in enumerate(rules, start=1):
 
-        source = rule.get("source")
-        destination = rule.get("destination")
-        action = rule.get("action")
-
-        # Check that the source host exists
-        if source not in ALLOWED_HOSTS:
+        # 4. Check rule structure
+        if not isinstance(rule, dict):
             raise ValueError(
-                f"Rule {index}: Unknown source host."
+                f"Rule {index}: Rule must be a dictionary."
             )
 
-        # This deployment version manages the exam server only
+        # 5. Check required fields
+        if set(rule.keys()) != REQUIRED_RULE_FIELDS:
+            raise ValueError(
+                f"Rule {index}: Rule must contain exactly "
+                "source, destination and action."
+            )
+
+        source = rule["source"]
+        destination = rule["destination"]
+        action = rule["action"]
+
+        # 6. Check field data types
+        if not isinstance(source, str):
+            raise ValueError(
+                f"Rule {index}: Source must be a string."
+            )
+
+        if not isinstance(destination, str):
+            raise ValueError(
+                f"Rule {index}: Destination must be a string."
+            )
+
+        if not isinstance(action, str):
+            raise ValueError(
+                f"Rule {index}: Action must be a string."
+            )
+
+        # 7. Check source host
+        if source not in ALLOWED_HOSTS:
+            raise ValueError(
+                f"Rule {index}: Unknown source host '{source}'."
+            )
+
+        # 8. Check destination host
+        if destination not in ALLOWED_HOSTS:
+            raise ValueError(
+                f"Rule {index}: Unknown destination host "
+                f"'{destination}'."
+            )
+
+        # 9. Restrict deployment to examination server
         if destination != "exam":
             raise ValueError(
                 f"Rule {index}: Only the exam server is supported."
             )
 
-        # Check that the firewall action is supported
+        # 10. Check firewall action
         if action not in ALLOWED_ACTIONS:
             raise ValueError(
-                f"Rule {index}: Unsupported firewall action."
+                f"Rule {index}: Unsupported firewall action "
+                f"'{action}'."
             )
 
-        source_ip = ALLOWED_HOSTS[source]
+        # 11. Detect contradictory rules
+        rule_key = (source, destination)
 
-        firewall_action = ALLOWED_ACTIONS[action]
+        if rule_key in seen_actions:
 
-        # Generate the command for the exam host
+            previous_action = seen_actions[rule_key]
+
+            if previous_action != action:
+                raise ValueError(
+                    f"Rule {index}: Contradictory policy detected. "
+                    f"{source} cannot be both "
+                    f"{previous_action} and {action} for {destination}."
+                )
+
+        else:
+            seen_actions[rule_key] = action
+
+        validated_rules.append({
+            "source": source,
+            "destination": destination,
+            "action": action
+        })
+
+    return validated_rules
+
+
+def generate_commands(policy):
+    """
+    Validates the entire policy before generating commands.
+
+    Does not execute firewall commands.
+    """
+
+    validated_rules = validate_policy(policy)
+
+    # Commands are generated only after every rule passes.
+    commands = []
+
+    for rule in validated_rules:
+
+        source_ip = ALLOWED_HOSTS[rule["source"]]
+
+        firewall_action = ALLOWED_ACTIONS[rule["action"]]
+
         command = (
             f"exam iptables -A IBN_POLICY "
             f"-s {source_ip} "

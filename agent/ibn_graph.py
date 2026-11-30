@@ -21,6 +21,8 @@ class NetworkState(TypedDict):
     # Final workflow status
     deployment_status: str
 
+    deployment_error: Optional[str]
+
     rejected_by: Optional[str]
 
     net: Optional[Any]
@@ -114,8 +116,7 @@ def request_human_approval(state: NetworkState):
         "deployment_status": status
     }
 
-from mininet_deployer import deploy_commands
-
+from mininet_deployer import deploy_commands, DeploymentError
 
 def deploy_policy(state: NetworkState):
     print("\n[GRAPH NODE] Deploying policy inside Mininet...")
@@ -128,13 +129,13 @@ def deploy_policy(state: NetworkState):
 
     try:
         deploy_commands(net, state["deployment_commands"])
-    except ValueError as error:
-        print("- Deployment refused:", error)
+    except (ValueError, DeploymentError) as error:
+        print("- Deployment failed:", error)
         return {
             "deployment_status": "DEPLOY_FAILED",
-            "rejected_by": "mininet_deployer"
+            "rejected_by": "mininet_deployer",
+            "deployment_error": str(error)
         }
-
     print("- Policy deployed inside the exam host.")
     return {"deployment_status": "DEPLOYED"}
 
@@ -178,6 +179,7 @@ def record_audit_event(state: NetworkState):
             state.get("approval_decision") or "NOT_REQUESTED"
         ),
         deployment_status=state.get("deployment_status", "UNKNOWN"),
+        deployment_error=state.get("deployment_error"),
         rejected_by=state.get("rejected_by"),
         verification_results=state.get("verification_results")
     )
@@ -265,6 +267,7 @@ def run_workflow(user_intent, net=None):
         "deployment_commands": [],
         "approval_decision": None,
         "deployment_status": "NOT_STARTED",
+        "deployment_error": None,
         "rejected_by": None,
         "net": net,
         "verification_results": None
@@ -298,6 +301,7 @@ def print_drift(report):
         print("  The INPUT -> IBN_POLICY jump is missing.")
 
 
+
 def drift_loop(net, result):
     commands = result["deployment_commands"]
     exam = net.get("exam")
@@ -317,22 +321,46 @@ def drift_loop(net, result):
 
         elif choice == "fix":
             report = detect_drift(net, commands)
+
             if not report["drifted"]:
                 print("- No drift. Nothing to fix.")
                 continue
 
             print_drift(report)
-            approve = input("\nRedeploy the approved policy? (yes/no): ").strip().lower()
+
+            approve = input(
+                "\nRedeploy the approved policy? (yes/no): "
+            ).strip().lower()
 
             if approve == "yes":
-                deploy_commands(net, commands)
+
+                try:
+                    deploy_commands(net, commands)
+
+                except (ValueError, DeploymentError) as error:
+                    print("- Drift repair failed:", error)
+
+                    log_event(
+                        user_intent="[drift fix] " + result["user_intent"],
+                        policy=result["policy"],
+                        validation_result="VALID",
+                        approval_decision="yes",
+                        deployment_status="REDEPLOY_FAILED",
+                        verification_results=[]
+                    )
+
+                    continue
+
                 print_drift(detect_drift(net, commands))
 
                 ok, checks = verify_policy(net, result["policy"])
+
                 for r in checks:
                     mark = "PASS" if r["passed"] else "FAIL"
-                    print(f"- {mark}: {r['source']} -> {r['destination']} "
-                          f"expected {r['expected']}, got {r['actual']}")
+                    print(
+                        f"- {mark}: {r['source']} -> {r['destination']} "
+                        f"expected {r['expected']}, got {r['actual']}"
+                    )
 
                 log_event(
                     user_intent="[drift fix] " + result["user_intent"],
@@ -345,6 +373,7 @@ def drift_loop(net, result):
                     ),
                     verification_results=checks
                 )
+
             else:
                 print("- Fix cancelled.")
 
@@ -353,6 +382,7 @@ def drift_loop(net, result):
 
         else:
             print("- Unknown command. Use: check, break, fix, quit")
+
 
 if __name__ == "__main__":
     import sys

@@ -19,7 +19,8 @@ def log_event(
     approval_decision,
     deployment_status,
     rejected_by=None,
-    verification_results=None
+    verification_results=None,
+    deployment_error=None
 ):
 
     # Create a record of the system activity
@@ -30,6 +31,7 @@ def log_event(
         "validation_result": validation_result,
         "approval_decision": approval_decision,
         "deployment_status": deployment_status,
+        "deployment_error": deployment_error,
         "rejected_by": rejected_by,
         "verification_results": verification_results
     }

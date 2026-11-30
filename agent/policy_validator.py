@@ -1,6 +1,7 @@
 
 import json
 
+
 # Hosts available in our simulated university network
 ALLOWED_HOSTS = {
     "student",
@@ -20,26 +21,33 @@ def validate_policy(policy):
 
     errors = []
 
-    # Check that the AI returned a dictionary
+    # 1. Check that the AI returned a dictionary
     if not isinstance(policy, dict):
         return False, ["Policy must be a JSON object."]
 
-    # Check whether clarification is required
+    # 2. Check whether clarification is required
     if policy.get("needs_clarification") is True:
         question = policy.get(
             "clarification_question",
             "The instruction is unclear."
         )
+
+        if not isinstance(question, str):
+            question = "The instruction is unclear."
+
         errors.append(f"Clarification required: {question}")
 
-    # Check that rules exist
+    # 3. Check that rules exist
     rules = policy.get("rules")
 
     if not isinstance(rules, list) or not rules:
         errors.append("Policy must contain at least one rule.")
         return False, errors
 
-    # Validate every individual rule
+    # Store only structurally valid rules for conflict detection
+    valid_rules = []
+
+    # 4. Validate every individual rule
     for index, rule in enumerate(rules, start=1):
 
         if not isinstance(rule, dict):
@@ -50,45 +58,74 @@ def validate_policy(policy):
         destination = rule.get("destination")
         action = rule.get("action")
 
-        if source not in ALLOWED_HOSTS:
+        rule_has_valid_types = True
+
+        # Validate source
+        if not isinstance(source, str):
+            errors.append(
+                f"Rule {index}: Source must be a string."
+            )
+            rule_has_valid_types = False
+
+        elif source not in ALLOWED_HOSTS:
             errors.append(
                 f"Rule {index}: Invalid source host '{source}'."
             )
+            rule_has_valid_types = False
 
-        if destination not in ALLOWED_HOSTS:
+        # Validate destination
+        if not isinstance(destination, str):
+            errors.append(
+                f"Rule {index}: Destination must be a string."
+            )
+            rule_has_valid_types = False
+
+        elif destination not in ALLOWED_HOSTS:
             errors.append(
                 f"Rule {index}: Invalid destination host '{destination}'."
             )
+            rule_has_valid_types = False
 
-        if action not in ALLOWED_ACTIONS:
+        # Validate action
+        if not isinstance(action, str):
+            errors.append(
+                f"Rule {index}: Action must be a string."
+            )
+            rule_has_valid_types = False
+
+        elif action not in ALLOWED_ACTIONS:
             errors.append(
                 f"Rule {index}: Invalid action '{action}'."
             )
+            rule_has_valid_types = False
 
-    # Check for conflicting rules (same source and destination, different action)
+        # Only completely valid rules enter conflict detection
+        if rule_has_valid_types:
+            valid_rules.append((index, source, destination, action))
+
+    # 5. Check for conflicting rules
+    # Same source and destination cannot have different actions
     seen = {}
 
-    for index, rule in enumerate(rules, start=1):
-        if not isinstance(rule, dict):
-            continue
+    for index, source, destination, action in valid_rules:
 
-        pair = (rule.get("source"), rule.get("destination"))
-        action = rule.get("action")
+        pair = (source, destination)
 
         if pair in seen and seen[pair] != action:
             errors.append(
                 f"Rule {index}: Conflicts with an earlier rule for "
-                f"{pair[0]} -> {pair[1]} (both allow and block requested)."
+                f"{source} -> {destination} "
+                f"(both allow and block requested)."
             )
+
         else:
             seen.setdefault(pair, action)
 
-    # Policy is valid only if no errors were found
+    # 6. Policy is valid only if no errors were found
     if errors:
         return False, errors
 
     return True, ["All policy rules passed validation."]
-
 
 
 if __name__ == "__main__":
@@ -154,4 +191,3 @@ if __name__ == "__main__":
 
         for message in messages:
             print("-", message)
-

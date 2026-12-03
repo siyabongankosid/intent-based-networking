@@ -6,6 +6,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 from langchain_ollama import ChatOllama
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 # Load credentials from the project root .env file
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +25,17 @@ if API_KEY:
         temperature=0
     )
 
+# Secondary model: Gemini through Google AI Studio
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
+
+gemini_llm = None
+
+if GOOGLE_API_KEY:
+    gemini_llm = ChatGoogleGenerativeAI(
+        model="gemini-3.5-flash-lite",
+        google_api_key=GOOGLE_API_KEY
+    )
+    
 # Fallback model: Ollama running on the Windows host
 ollama_llm = ChatOllama(
     model="llama3.2:3b",
@@ -158,10 +170,52 @@ def check_intent_clarity(text):
     if "exam" not in hosts:
         return "Which server is the target? Currently only the examination server is supported."
 
+    text_lower = text.lower()
+
+    if re.search(
+        r"\b(?:exam|examination)\s+server\s+to\s+"
+        r"(?:access|reach|contact|connect\s+to)\b",
+        text_lower
+    ):
+        return "The examination server cannot be the source. Please specify which host should access it."
+
+    # Detect contradictory actions applied to the same host
+    clauses = re.split(r"\b(?:and|but)\b", text_lower)
+
+    for i in range(len(clauses) - 1):
+        left_actions = find_actions(clauses[i])
+        right_actions = find_actions(clauses[i + 1])
+
+        left_hosts = set(find_hosts(clauses[i])) - {"exam"}
+        right_hosts = set(find_hosts(clauses[i + 1])) - {"exam"}
+
+        same_hosts = left_hosts & right_hosts
+
+        if same_hosts and (
+            ("block" in left_actions and "allow" in right_actions)
+            or ("allow" in left_actions and "block" in right_actions)
+        ):
+            return "Contradictory instructions detected. The same host cannot be both allowed and blocked."
     if len(hosts) < 2:
         return "Which group does this apply to (student, teacher, portal)?"
 
     return None
+
+def parse_model_response(response):
+    content = response.content
+
+    # Gemini may return content as a list of text blocks
+    if isinstance(content, list):
+        content = "".join(
+            block.get("text", "")
+            for block in content
+            if isinstance(block, dict)
+        )
+
+    if not isinstance(content, str):
+        raise ValueError("AI returned an unsupported response format.")
+
+    return json.loads(content)
 
 def parse_intent(user_intent):
     question = check_intent_clarity(user_intent)
@@ -173,7 +227,7 @@ def parse_intent(user_intent):
             "clarification_question": question
         }
 
-    # Try the primary DeepSeek model first
+    # Primary model: DeepSeek
     if deepseek_llm is not None:
         try:
             print("[AI] Using DeepSeek V4.1 Flash...")
@@ -181,25 +235,38 @@ def parse_intent(user_intent):
                 ("system", SYSTEM_PROMPT),
                 ("human", user_intent)
             ])
-            return json.loads(response.content)
+            return parse_model_response(response)
 
         except Exception as error:
             print("[AI] DeepSeek failed:", error)
-            print("[AI] Switching to local Ollama fallback...")
 
-    # Fallback to the local Ollama model
+    # Secondary model: Gemini
+    if gemini_llm is not None:
+        try:
+            print("[AI] Switching to Gemini 3.5 Flash Lite...")
+            response = gemini_llm.invoke([
+                ("system", SYSTEM_PROMPT),
+                ("human", user_intent)
+            ])
+            return parse_model_response(response)
+
+        except Exception as error:
+            print("[AI] Gemini failed:", error)
+
+    # Final fallback: Ollama
     try:
-        print("[AI] Using Ollama llama3.2:3b...")
+        print("[AI] Switching to local Ollama llama3.2:3b...")
         response = ollama_llm.invoke([
             ("system", SYSTEM_PROMPT),
             ("human", user_intent)
         ])
-        return json.loads(response.content)
+        return parse_model_response(response)
 
     except Exception as error:
         raise RuntimeError(
-            "Both DeepSeek and Ollama failed to generate a valid policy."
+            "DeepSeek, Gemini, and Ollama all failed to generate a valid policy."
         ) from error
+
 
 def main():
     print("=== Intent-Based Networking: AI Intent Parser ===")

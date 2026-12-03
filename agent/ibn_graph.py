@@ -326,6 +326,31 @@ def drift_loop(net, result):
                 print("- No drift. Nothing to fix.")
                 continue
 
+            if report["unexpected"]:
+                print(
+                    "- Automatic repair refused: unexpected firewall "
+                    "rules were detected."
+                )
+                print(
+                    "- Investigate the unknown rules before attempting "
+                    "to repair the policy."
+                )
+
+                log_event(
+                    user_intent="[drift fix] " + result["user_intent"],
+                    policy=result["policy"],
+                    validation_result="VALID",
+                    approval_decision="no",
+                    deployment_status="REPAIR_BLOCKED_UNEXPECTED_RULE",
+                    deployment_error=(
+                        "Automatic repair refused because unexpected "
+                        "firewall rules were detected."
+                    ),
+                    verification_results=[]
+                )
+
+                continue
+
             print_drift(report)
 
             approve = input(
